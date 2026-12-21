@@ -1,0 +1,102 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract source archive
+        run: |
+          set -euo pipefail
+          rm -rf src
+          mkdir -p src
+          unzip -q chatui-ios-mvp.zip -d src
+          ls -la src
+
+      - name: Run web unit tests
+        working-directory: src
+        run: node --test
+
+      - name: Install XcodeGen
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: src
+        run: xcodegen generate --spec project.yml
+
+      - name: Build for iOS device (unsigned)
+        working-directory: src
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ChatUI.xcodeproj \
+            -scheme ChatUI \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        working-directory: src
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -type d -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app bundle produced" >&2
+            exit 1
+          fi
+          echo "APP_PATH=$APP_PATH"
+          rm -rf Payload ChatUI-unsigned.ipa ChatUI-unsigned.ipa.sha256
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          /usr/bin/zip -qry ChatUI-unsigned.ipa Payload
+          unzip -l ChatUI-unsigned.ipa
+          plutil -p "Payload/$(basename "$APP_PATH")/Info.plist"
+          lipo -info "Payload/$(basename "$APP_PATH")/$(basename "$APP_PATH" .app)"
+          unzip -l ChatUI-unsigned.ipa | grep -q 'Payload/ChatUI.app/Info.plist'
+          unzip -l ChatUI-unsigned.ipa | grep -q 'Payload/ChatUI.app/ChatUI'
+          unzip -l ChatUI-unsigned.ipa | grep -q 'Payload/ChatUI.app/www/index.html'
+          shasum -a 256 ChatUI-unsigned.ipa | tee ChatUI-unsigned.ipa.sha256
+          {
+            echo '### ChatUI unsigned IPA'
+            echo
+            echo '```'
+            cat ChatUI-unsigned.ipa.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChatUI-unsigned-ipa
+          path: |
+            src/ChatUI-unsigned.ipa
+            src/ChatUI-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: src/build.log
+          if-no-files-found: ignore
+          retention-days: 7
