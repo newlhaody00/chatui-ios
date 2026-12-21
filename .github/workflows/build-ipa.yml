@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    tags:
-      - "v*"
 
 permissions:
   contents: read
@@ -18,7 +16,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Extract source archive
+        run: |
+          set -euo pipefail
+          rm -rf src
+          mkdir -p src
+          unzip -q chatui-ios-mvp.zip -d src
+          ls -la src
+
       - name: Run web unit tests
+        working-directory: src
         run: node --test
 
       - name: Install XcodeGen
@@ -27,9 +34,11 @@ jobs:
           brew install xcodegen
 
       - name: Generate Xcode project
+        working-directory: src
         run: xcodegen generate --spec project.yml
 
       - name: Build for iOS device (unsigned)
+        working-directory: src
         run: |
           set -o pipefail
           xcodebuild \
@@ -45,6 +54,7 @@ jobs:
             build 2>&1 | tee build.log
 
       - name: Package unsigned IPA
+        working-directory: src
         run: |
           set -euo pipefail
           APP_PATH="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -type d -name '*.app' | head -n 1)"
@@ -77,27 +87,29 @@ jobs:
         with:
           name: ChatUI-unsigned-ipa
           path: |
-            ChatUI-unsigned.ipa
-            ChatUI-unsigned.ipa.sha256
+            src/ChatUI-unsigned.ipa
+            src/ChatUI-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 30
-
 
       - name: Surface build errors
         if: failure()
         run: |
-          {
-            echo '### Build errors'
-            echo '```'
-            grep -nE 'error:|fatal error|The following build commands failed' build.log | head -n 60 || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          grep -nE 'error:|fatal error|The following build commands failed' build.log | head -n 25 | while IFS= read -r line; do echo "::error::$line"; done || true
+          if [ -f src/build.log ]; then
+            {
+              echo '### Build errors'
+              echo '```'
+              grep -nE 'error:|fatal error|The following build commands failed' src/build.log | head -n 80 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -nE 'error:|fatal error|The following build commands failed' src/build.log | head -n 25 | while IFS= read -r line; do echo "::error::$line"; done || true
+          fi
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: build.log
+          path: src/build.log
           if-no-files-found: ignore
           retention-days: 7
